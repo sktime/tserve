@@ -194,6 +194,19 @@ def _indexed(
     frame = table.to_pandas().set_index(time)
 
     if not is_in_valid_index_types(frame.index):
+        if table.schema[time].is_float() or (
+            not table.schema[time].is_integer()
+            and pd.api.types.infer_dtype(frame.index, skipna=True)
+            in {"floating", "mixed-integer-float"}
+        ):
+            raise ValueError(
+                f"{name} column {time!r} has floating-point values "
+                f"(dtype: {frame.index.dtype}), which cannot be used as a time "
+                f"index.\n\nSend {time!r} as ISO 8601 timestamps "
+                '(e.g. "2024-01-01" or "2024-01-01T00:00:00"), or as integers '
+                "to index the series by position instead."
+            )
+
         try:
             frame.index = pd.to_datetime(frame.index)
 

@@ -96,11 +96,58 @@ def test_from_request_keeps_datetime_index():
             _df(timestamp=["not-a-date", "also-not", "nope"], sales=[1, 2, 3]),
             "could not be read as timestamps",
         ),
+        (
+            _df(timestamp=[1.0, 2.0, 3.0], sales=[1, 2, 3]),
+            "floating-point",
+        ),
+        (
+            _df(timestamp=[0.5, 1.5, 2.5], sales=[1, 2, 3]),
+            "floating-point",
+        ),
+        (
+            nw.from_native(
+                pd.DataFrame(
+                    {
+                        "timestamp": pd.Series([1.0, 2.0, 3.0], dtype="Float64"),
+                        "sales": [1, 2, 3],
+                    }
+                ),
+                eager_only=True,
+            ),
+            "floating-point",
+        ),
+        (
+            nw.from_native(
+                pd.DataFrame(
+                    {
+                        "timestamp": pd.Series([1.0, 2.0, 3.0], dtype="object"),
+                        "sales": [1, 2, 3],
+                    }
+                ),
+                eager_only=True,
+            ),
+            "floating-point",
+        ),
+        (
+            _df(timestamp=[1, 2, None], sales=[1, 2, 3]),
+            "missing timestamp",
+        ),
     ],
 )
 def test_from_request_rejects_unusable_time_index(past, match):
     with pytest.raises(ValueError, match=match):
         from_request(_request(past=past))
+
+
+def test_from_request_rejects_float_future_time_index():
+    with pytest.raises(ValueError, match="floating-point"):
+        from_request(
+            _request(
+                fh=1,
+                past=_df(timestamp=[1, 2, 3], sales=[10, 20, 30], promo=[0, 1, 0]),
+                future=_df(timestamp=[4.0], promo=[1]),
+            )
+        )
 
 
 @pytest.mark.parametrize(
