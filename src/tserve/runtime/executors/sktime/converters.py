@@ -162,8 +162,9 @@ def _indexed(
     """Set the time column as the index, converting JSON strings if needed.
 
     Indexes already valid for sktime (datetime, period, timedelta,
-    range, integer) are unchanged. Anything else, typically a string
-    timestamp column from JSON, is converted with ``pandas.to_datetime``.
+    range, integer) are unchanged. Floating-point values are rejected.
+    Anything else, typically a string timestamp column from JSON, is
+    converted with ``pandas.to_datetime``.
 
     The resulting index is checked so sktime sees a usable time axis:
     no missing timestamps, sorted ascending, and no duplicates.
@@ -185,10 +186,10 @@ def _indexed(
     Raises
     ------
     ValueError
-        If the time column cannot be read as timestamps, or holds
-        missing, unsorted, or duplicate values. sktime reports these
-        as a long list of rejected input formats, so they are caught
-        here instead.
+        If the time column is floating-point, cannot be read as
+        timestamps, or holds missing, unsorted, or duplicate values.
+        sktime reports these as a long list of rejected input formats,
+        so they are caught here instead.
     """
     time = request.time
     frame = table.to_pandas().set_index(time)
