@@ -154,6 +154,27 @@ def test_from_request_float_time_error_mentions_missing_values():
     assert "1 missing value(s)" in str(error.value)
 
 
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_reads_boxed_integer_time_index(dtype):
+    y, *_ = from_request(_request(past=_pandas_past([1, 2, 3], dtype)))
+
+    assert y.index.equals(pd.Index([1, 2, 3], name="timestamp"))
+    assert y.index.dtype == "int64"
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_rejects_boxed_float_time_index(dtype):
+    with pytest.raises(ValueError, match="floating-point"):
+        from_request(_request(past=_pandas_past([1, 2.5, 3], dtype)))
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_reads_boxed_string_time_index(dtype):
+    y, *_ = from_request(_request(past=_pandas_past(_STAMPS, dtype)))
+
+    assert y.index.equals(pd.DatetimeIndex(_STAMPS, name="timestamp"))
+
+
 def test_from_request_rejects_float_future_time_index():
     with pytest.raises(ValueError, match="floating-point"):
         from_request(

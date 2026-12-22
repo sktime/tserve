@@ -192,12 +192,14 @@ def _indexed(
     """
     time = request.time
     frame = table.to_pandas().set_index(time)
+    frame.index = _unboxed(frame.index)
 
     if not is_in_valid_index_types(frame.index):
-        if table.schema[time].is_float() or (
-            not table.schema[time].is_integer()
-            and pd.api.types.infer_dtype(frame.index, skipna=True)
-            in {"floating", "mixed-integer-float"}
+        # Arrow integers with nulls also reach pandas as floats. Those are left
+        # for the missing-timestamp check below.
+        if (
+            pd.api.types.is_float_dtype(frame.index.dtype)
+            and not table.schema[time].is_integer()
         ):
             missing = int(frame.index.isna().sum())
             hint = (
@@ -255,6 +257,30 @@ def _indexed(
         )
 
     return frame
+
+
+def _unboxed(index: pd.Index) -> pd.Index:
+    """Give an ``object`` or ``category`` index the dtype of its values.
+
+    Without this, numbers held in either dtype look like neither
+    integers nor floats, and ``pandas.to_datetime`` reads them as
+    nanoseconds since 1970.
+
+    Parameters
+    ----------
+    index : pandas.Index
+        Time index as it came from the request table.
+
+    Returns
+    -------
+    pandas.Index
+        Index with the inferred dtype. Strings stay ``object``, and
+        every other dtype is returned unchanged.
+    """
+    if index.dtype == object or isinstance(index.dtype, pd.CategoricalDtype):
+        return index.astype(object).infer_objects()
+
+    return index
 
 
 def _targets(past: pd.DataFrame, request: CoercedPredictRequest) -> pd.DataFrame:
