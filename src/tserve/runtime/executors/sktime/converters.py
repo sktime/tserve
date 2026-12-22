@@ -199,12 +199,20 @@ def _indexed(
             and pd.api.types.infer_dtype(frame.index, skipna=True)
             in {"floating", "mixed-integer-float"}
         ):
+            missing = int(frame.index.isna().sum())
+            hint = (
+                f"\n\nIt also has {missing} missing value(s). pandas stores "
+                "integers with missing values as floats, so if these were meant "
+                "to be integers, fill or drop those rows and cast back to int."
+                if missing
+                else ""
+            )
             raise ValueError(
                 f"{name} column {time!r} has floating-point values "
                 f"(dtype: {frame.index.dtype}), which cannot be used as a time "
                 f"index.\n\nSend {time!r} as ISO 8601 timestamps "
                 '(e.g. "2024-01-01" or "2024-01-01T00:00:00"), or as integers '
-                "to index the series by position instead."
+                f"to index the series by position instead.{hint}"
             )
 
         try:

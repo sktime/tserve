@@ -139,6 +139,21 @@ def test_from_request_rejects_unusable_time_index(past, match):
         from_request(_request(past=past))
 
 
+def _pandas_past(values, dtype=None):
+    frame = pd.DataFrame(
+        {"timestamp": pd.Series(values, dtype=dtype), "sales": [1, 2, 3]}
+    )
+    return nw.from_native(frame, eager_only=True)
+
+
+def test_from_request_float_time_error_mentions_missing_values():
+    """pandas stores integers with a gap as float64, so point at the gap."""
+    with pytest.raises(ValueError, match="floating-point") as error:
+        from_request(_request(past=_pandas_past([1, 2, None])))
+
+    assert "1 missing value(s)" in str(error.value)
+
+
 def test_from_request_rejects_float_future_time_index():
     with pytest.raises(ValueError, match="floating-point"):
         from_request(
