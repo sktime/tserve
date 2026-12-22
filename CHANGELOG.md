@@ -8,6 +8,10 @@ All notable changes to TServe are recorded here. The format follows [Keep a Chan
 
 - Docker images have a `HEALTHCHECK` on `GET /health`, so `docker ps` and Compose `service_healthy` report when every model is loaded. ([#150](https://github.com/sktime/tserve/issues/150))
 
+### Fixed
+
+- `GET /health` and other requests no longer wait for a running `POST /predict/bytes` prediction. ([#151](https://github.com/sktime/tserve/pull/151))
+
 ## [0.1.0] - 2026-09-24
 
 First release on PyPI and Docker Hub.
