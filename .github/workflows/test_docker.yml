@@ -50,15 +50,19 @@ jobs:
             *.cache-from=type=gha,scope=${{ matrix.platform }}
             *.cache-to=type=gha,mode=max,scope=${{ matrix.platform }}
 
-      # Boot the loaded image and wait until /health returns {"status":"ok"}.
+      # Boot the loaded image, wait until /health returns {"status":"ok"}, then
+      # until the image's own HEALTHCHECK reports healthy. The unreachable proxy
+      # checks that the HEALTHCHECK ignores http_proxy.
       # Always dump logs and remove the container, including on timeout.
       - name: Health check
         run: |
-          docker run -d --name tserve -p 127.0.0.1:8000:8000 tserve:base
+          docker run -d --name tserve -p 127.0.0.1:8000:8000 \
+            --health-interval=2s -e http_proxy=http://127.0.0.1:9 tserve:base
           trap 'docker logs tserve; docker rm -f tserve' EXIT
 
           for _ in $(seq 1 60); do
-            if curl -sf http://127.0.0.1:8000/health | jq -e '.status == "ok"' >/dev/null 2>&1; then
+            if curl -sf http://127.0.0.1:8000/health | jq -e '.status == "ok"' >/dev/null 2>&1 \
+              && [ "$(docker inspect -f '{{.State.Health.Status}}' tserve)" = healthy ]; then
               echo "health check passed"
               exit 0
             fi
