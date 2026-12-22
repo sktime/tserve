@@ -66,11 +66,14 @@ startupProbe:
 readinessProbe:
   httpGet: {path: /health, port: 8000}
   periodSeconds: 10
+  timeoutSeconds: 5
 livenessProbe:
   httpGet: {path: /health, port: 8000}
   periodSeconds: 30
   timeoutSeconds: 5
 ```
+
+When the `startupProbe` runs out of attempts, Kubernetes restarts the container. Raise `failureThreshold` for a large cold start, and mount a persistent volume at `/root/.cache/huggingface` so a restart doesn't download the weights again.
 
 ## Choose which models to load
 
