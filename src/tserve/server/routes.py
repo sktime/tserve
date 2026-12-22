@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -86,8 +87,11 @@ def favicon() -> FileResponse:
 
 
 @router.get("/health", response_model=HealthResult, response_model_exclude_none=True)
-def health() -> HealthResult:
+async def health() -> HealthResult:
     """Return process liveness as ``GET /health``.
+
+    ``async`` so it runs on the event loop and still answers when
+    predictions occupy every thread in the pool.
 
     Always returns ``HealthResult(status="ok")`` today. ``HealthError``
     is a nested payload model on ``HealthResult.error``, not an
@@ -265,7 +269,7 @@ async def predict_bytes(
     always included.
 
     After ``json.loads(metadata)``, calls ``decode_request``, then
-    ``scheduler.run``. Sets ``response.request_id`` to a UUID (sktime
+    ``scheduler.run`` in the thread pool. Sets ``response.request_id`` to a UUID (sktime
     ``to_response`` leaves ``""``), then ``encode_response`` and
     ``pack_envelope``. Media type is
     ``application/vnd.tserve.predict+arrow``. Failures use the same
@@ -332,7 +336,11 @@ async def predict_bytes(
             ) from error
 
         request = decode_request(parsed_metadata, files)
-        response = http_request.app.state.runtime.scheduler.run(request)
+        # predict blocks, so keep it off the event loop: /health and other
+        # requests must still be answered while it runs.
+        response = await run_in_threadpool(
+            http_request.app.state.runtime.scheduler.run, request
+        )
 
     except HTTPException:
         raise
