@@ -96,11 +96,94 @@ def test_from_request_keeps_datetime_index():
             _df(timestamp=["not-a-date", "also-not", "nope"], sales=[1, 2, 3]),
             "could not be read as timestamps",
         ),
+        (
+            _df(timestamp=[1.0, 2.0, 3.0], sales=[1, 2, 3]),
+            "floating-point",
+        ),
+        (
+            _df(timestamp=[0.5, 1.5, 2.5], sales=[1, 2, 3]),
+            "floating-point",
+        ),
+        (
+            nw.from_native(
+                pd.DataFrame(
+                    {
+                        "timestamp": pd.Series([1.0, 2.0, 3.0], dtype="Float64"),
+                        "sales": [1, 2, 3],
+                    }
+                ),
+                eager_only=True,
+            ),
+            "floating-point",
+        ),
+        (
+            nw.from_native(
+                pd.DataFrame(
+                    {
+                        "timestamp": pd.Series([1.0, 2.0, 3.0], dtype="object"),
+                        "sales": [1, 2, 3],
+                    }
+                ),
+                eager_only=True,
+            ),
+            "floating-point",
+        ),
+        (
+            _df(timestamp=[1, 2, None], sales=[1, 2, 3]),
+            "missing timestamp",
+        ),
     ],
 )
 def test_from_request_rejects_unusable_time_index(past, match):
     with pytest.raises(ValueError, match=match):
         from_request(_request(past=past))
+
+
+def _pandas_past(values, dtype=None):
+    frame = pd.DataFrame(
+        {"timestamp": pd.Series(values, dtype=dtype), "sales": [1, 2, 3]}
+    )
+    return nw.from_native(frame, eager_only=True)
+
+
+def test_from_request_float_time_error_mentions_missing_values():
+    """pandas stores integers with a gap as float64, so point at the gap."""
+    with pytest.raises(ValueError, match="floating-point") as error:
+        from_request(_request(past=_pandas_past([1, 2, None])))
+
+    assert "1 missing value(s)" in str(error.value)
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_reads_boxed_integer_time_index(dtype):
+    y, *_ = from_request(_request(past=_pandas_past([1, 2, 3], dtype)))
+
+    assert y.index.equals(pd.Index([1, 2, 3], name="timestamp"))
+    assert y.index.dtype == "int64"
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_rejects_boxed_float_time_index(dtype):
+    with pytest.raises(ValueError, match="floating-point"):
+        from_request(_request(past=_pandas_past([1, 2.5, 3], dtype)))
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_reads_boxed_string_time_index(dtype):
+    y, *_ = from_request(_request(past=_pandas_past(_STAMPS, dtype)))
+
+    assert y.index.equals(pd.DatetimeIndex(_STAMPS, name="timestamp"))
+
+
+def test_from_request_rejects_float_future_time_index():
+    with pytest.raises(ValueError, match="floating-point"):
+        from_request(
+            _request(
+                fh=1,
+                past=_df(timestamp=[1, 2, 3], sales=[10, 20, 30], promo=[0, 1, 0]),
+                future=_df(timestamp=[4.0], promo=[1]),
+            )
+        )
 
 
 @pytest.mark.parametrize(

@@ -162,8 +162,9 @@ def _indexed(
     """Set the time column as the index, converting JSON strings if needed.
 
     Indexes already valid for sktime (datetime, period, timedelta,
-    range, integer) are unchanged. Anything else, typically a string
-    timestamp column from JSON, is converted with ``pandas.to_datetime``.
+    range, integer) are unchanged. Floating-point values are rejected.
+    Anything else, typically a string timestamp column from JSON, is
+    converted with ``pandas.to_datetime``.
 
     The resulting index is checked so sktime sees a usable time axis:
     no missing timestamps, sorted ascending, and no duplicates.
@@ -185,15 +186,38 @@ def _indexed(
     Raises
     ------
     ValueError
-        If the time column cannot be read as timestamps, or holds
-        missing, unsorted, or duplicate values. sktime reports these
-        as a long list of rejected input formats, so they are caught
-        here instead.
+        If the time column is floating-point, cannot be read as
+        timestamps, or holds missing, unsorted, or duplicate values.
+        sktime reports these as a long list of rejected input formats,
+        so they are caught here instead.
     """
     time = request.time
     frame = table.to_pandas().set_index(time)
+    frame.index = _unboxed(frame.index)
 
     if not is_in_valid_index_types(frame.index):
+        # Arrow integers with nulls also reach pandas as floats. Those are left
+        # for the missing-timestamp check below.
+        if (
+            pd.api.types.is_float_dtype(frame.index.dtype)
+            and not table.schema[time].is_integer()
+        ):
+            missing = int(frame.index.isna().sum())
+            hint = (
+                f"\n\nIt also has {missing} missing value(s). pandas stores "
+                "integers with missing values as floats, so if these were meant "
+                "to be integers, fill or drop those rows and cast back to int."
+                if missing
+                else ""
+            )
+            raise ValueError(
+                f"{name} column {time!r} has floating-point values "
+                f"(dtype: {frame.index.dtype}), which cannot be used as a time "
+                f"index.\n\nSend {time!r} as ISO 8601 timestamps "
+                '(e.g. "2024-01-01" or "2024-01-01T00:00:00"), or as integers '
+                f"to index the series by position instead.{hint}"
+            )
+
         try:
             frame.index = pd.to_datetime(frame.index)
 
@@ -234,6 +258,30 @@ def _indexed(
         )
 
     return frame
+
+
+def _unboxed(index: pd.Index) -> pd.Index:
+    """Give an ``object`` or ``category`` index the dtype of its values.
+
+    Without this, numbers held in either dtype look like neither
+    integers nor floats, and ``pandas.to_datetime`` reads them as
+    nanoseconds since 1970.
+
+    Parameters
+    ----------
+    index : pandas.Index
+        Time index as it came from the request table.
+
+    Returns
+    -------
+    pandas.Index
+        Index with the inferred dtype. Strings stay ``object``, and
+        every other dtype is returned unchanged.
+    """
+    if index.dtype == object or isinstance(index.dtype, pd.CategoricalDtype):
+        return index.astype(object).infer_objects()
+
+    return index
 
 
 def _targets(past: pd.DataFrame, request: CoercedPredictRequest) -> pd.DataFrame:
