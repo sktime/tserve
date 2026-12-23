@@ -1,4 +1,6 @@
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock
 
 import pytest
@@ -96,6 +98,38 @@ def test_health():
 
     assert result.status_code == 200
     assert result.json() == {"status": "ok"}
+
+
+# 40 is the size of the server's thread pool, so that case leaves no free thread.
+@pytest.mark.parametrize("n_requests", [1, 40])
+@pytest.mark.parametrize("path", ["/predict", "/predict/bytes"])
+def test_health_answers_while_predictions_run(path, n_requests):
+    runtime = _runtime()
+    started = threading.Semaphore(0)
+    release = threading.Event()
+
+    def slow_run(request):
+        started.release()
+        release.wait(timeout=30)
+        return coerce_response(_response())
+
+    runtime.scheduler.run = slow_run
+
+    # `with` keeps every request on one event loop, as under uvicorn.
+    with _client(runtime) as client, ThreadPoolExecutor(n_requests + 1) as pool:
+        try:
+            predictions = [
+                pool.submit(_post_quantiles, client, path, None)
+                for _ in range(n_requests)
+            ]
+            for _ in range(n_requests):
+                assert started.acquire(timeout=5)
+            result = pool.submit(client.get, "/health").result(timeout=5)
+        finally:
+            release.set()
+
+        assert result.json() == {"status": "ok"}
+        assert all(p.result().status_code == 200 for p in predictions)
 
 
 def test_models():

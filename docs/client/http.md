@@ -150,7 +150,7 @@ Use the JSON status routes to check the process and its loaded models:
     curl.exe -s http://127.0.0.1:8000/stats
     ```
 
-`GET /health` checks process liveness, not whether models are warm. `GET /models` lists loaded models, not the registry [catalog](../models/index.md).
+`GET /health` checks process liveness. TServe loads and warms every requested model before it opens the port, so any answer also means those models are ready. `GET /models` lists loaded models, not the registry [catalog](../models/index.md).
 
 Point a browser at `/` for the [dashboard](../server/dashboard.md) or `/docs` to try the endpoints from Swagger.
 

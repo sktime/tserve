@@ -57,7 +57,7 @@ The part named `response` is JSON metadata (`model`, `request_id`). The remainin
 
 ## Status routes
 
-`GET /health` reports process liveness, not whether models are warm. It currently always returns `{"status": "ok"}`; the `error` field in the schema is unused.
+`GET /health` reports process liveness. TServe loads and warms every requested model before it opens the port, so any answer also means those models are ready. It currently always returns `{"status": "ok"}`; the `error` field in the schema is unused.
 
 `GET /models` lists what this process loaded, not the registry [catalog](../models/index.md):
 
