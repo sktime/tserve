@@ -244,6 +244,25 @@ def test_predict_response_rejects(kwargs, match):
             id="static_empty",
         ),
         pytest.param(
+            {
+                "past": _df(timestamp=["2024-01-01"], sales=[120], promo=[1]),
+                "future": _df(timestamp=["2024-01-02"], promo=[0]),
+                "static": _df(store=["A"], promo=[1]),
+            },
+            r"static reuses column name\(s\) \['promo'\]",
+            id="static_reuses_covariate",
+        ),
+        pytest.param(
+            {"static": _df(sales=[1])},
+            r"static reuses column name\(s\) \['sales'\]",
+            id="static_reuses_target",
+        ),
+        pytest.param(
+            {"static": _df(timestamp=["2024-01-01"])},
+            r"static reuses column name\(s\) \['timestamp'\]",
+            id="static_reuses_time",
+        ),
+        pytest.param(
             {"target": []},
             "List should have at least 1 item",
             id="target_empty",
@@ -313,6 +332,17 @@ def test_predict_response_rejects(kwargs, match):
 def test_coerced_request_rejects(kwargs, match):
     with pytest.raises(ValidationError, match=match):
         _coerced_request(**kwargs)
+
+
+def test_coerced_request_keeps_static_named_like_a_past_only_column():
+    # A column without future values is never a covariate, so nothing is replaced.
+    request = _coerced_request(
+        past=_df(timestamp=["2024-01-01"], sales=[120], store=["A"]),
+        target=["sales"],
+        static=_df(store=["A"]),
+    )
+
+    assert request.static.columns == ["store"]
 
 
 def test_coerced_request_keeps_distinct_target_columns():

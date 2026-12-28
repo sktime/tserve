@@ -230,6 +230,49 @@ def _check_target_columns(target: list[str], time: str) -> None:
         )
 
 
+def _check_static_columns(
+    static: list[str],
+    *,
+    time: str,
+    target: list[str],
+    past: list[str],
+    future: list[str],
+) -> None:
+    """Reject static columns that reuse the name of a time-varying column.
+
+    Static values are broadcast as columns next to the covariates, so a
+    shared name would replace the covariate with a constant, or feed the
+    model a constant named like the target or the time index.
+
+    Parameters
+    ----------
+    static : list of str
+        Column names of the static frame.
+    time : str
+        Resolved time-index column name.
+    target : list of str
+        Resolved target column names.
+    past : list of str
+        Column names of the past frame.
+    future : list of str
+        Column names of the future frame, empty when it is omitted.
+
+    Raises
+    ------
+    ValueError
+        If a static column is named like ``time``, a target, or a
+        covariate (a column in both ``past`` and ``future``).
+    """
+    reserved = {time, *target, *(set(past) & set(future))}
+    clashes = [name for name in static if name in reserved]
+    if clashes:
+        raise ValueError(
+            f"static reuses column name(s) {clashes}, already used for time, "
+            "target, or a covariate in past and future. Rename them in static, "
+            "or drop them if the values are already in past and future."
+        )
+
+
 def _check_quantiles(quantiles: list[float] | None) -> None:
     """Validate that quantiles is None or a non-empty list of unique floats in (0, 1).
 
