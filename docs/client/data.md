@@ -162,7 +162,7 @@ Specify `target` explicitly when a table contains columns that should not be for
 
 ## Future and static data
 
-`static` is one row of values that do not change. The sktime executor broadcasts that row across history and the forecast.
+`static` is one row of values that do not change. The sktime executor broadcasts that row across history and the forecast. A `static` column cannot share a name with `time`, a target, or a column that is in both `past` and `future`; the request is rejected.
 
 `future` is values you already know for the steps being forecast, such as a planned promotion. A non-target column is passed through only when it is in **both** `past` and `future`. A `past`-only column has no future values; a `future`-only column has no history. Estimators tagged `capability:exogenous` use the column; others ignore it.
 

@@ -33,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from tserve.types._checks import (
     _check_frame,
     _check_quantiles,
+    _check_static_columns,
     _check_target_columns,
     _require_columns,
 )
@@ -209,6 +210,8 @@ class CoercedPredictRequest(BaseModel):
     * ``past`` must contain ``time`` and every ``target`` column.
     * If ``future`` is set, it must contain ``time``.
     * ``target`` must not contain ``time`` or repeat a column.
+    * ``static`` must not reuse the name of ``time``, a ``target``, or a
+      covariate (a column in both ``past`` and ``future``).
 
     Attributes
     ----------
@@ -259,7 +262,7 @@ class CoercedPredictRequest(BaseModel):
 
     @model_validator(mode="after")
     def _check_frame_columns(self) -> Self:
-        """Require time and target columns.
+        """Require time and target columns, and distinct static names.
 
         Returns
         -------
@@ -270,7 +273,8 @@ class CoercedPredictRequest(BaseModel):
         ------
         ValueError
             If ``past`` (or ``future`` when present) is missing
-            required columns.
+            required columns, ``target`` is malformed, or ``static``
+            reuses the name of a time-varying column.
         """
         _require_columns(self.past, [self.time, *self.target], frame_name="past")
 
@@ -278,6 +282,15 @@ class CoercedPredictRequest(BaseModel):
             _require_columns(self.future, [self.time], frame_name="future")
 
         _check_target_columns(self.target, self.time)
+
+        if self.static is not None:
+            _check_static_columns(
+                self.static.columns,
+                time=self.time,
+                target=self.target,
+                past=self.past.columns,
+                future=self.future.columns if self.future is not None else [],
+            )
 
         return self
 
