@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
@@ -185,3 +186,35 @@ def test_predict_parity_sktime_exog():
         rtol=1e-5,
         atol=1e-4,
     )
+
+
+def test_predict_unsigned_integer_pyarrow_bytes_path():
+    past = pa.table(
+        {
+            "timestamp": pa.array([1, 2, 3], type=pa.uint32()),
+            "sales": [120, 135, 128],
+            "promo": [0, 1, 0],
+        }
+    )
+    future = pa.table(
+        {
+            "timestamp": pa.array([4], type=pa.uint32()),
+            "promo": [1],
+        }
+    )
+
+    result = client.predict(
+        past=past,
+        future=future,
+        time="timestamp",
+        target=["sales"],
+        fh=1,
+        model="naive",
+    )
+
+    assert isinstance(result.predictions, pa.Table)
+    assert result.predictions.schema.field("timestamp").type == pa.int64()
+    assert result.predictions.to_pydict() == {
+        "timestamp": [4],
+        "sales": [132.0],
+    }
