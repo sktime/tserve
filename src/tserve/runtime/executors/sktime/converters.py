@@ -11,9 +11,10 @@ Executors only see ``CoercedPredictRequest`` /
 Notes
 -----
 Time is the original ``time`` column, set as the pandas index. Indexes
-already valid for sktime are left unchanged. JSON string timestamps are
-converted with ``pandas.to_datetime``. ``to_response`` sets
-``request_id=""``; server routes assign the real id (bytes path
+already valid for sktime are left unchanged, except unsigned integer
+indexes, which are normalized to signed ``int64``. JSON string
+timestamps are converted with ``pandas.to_datetime``. ``to_response``
+sets ``request_id=""``; server routes assign the real id (bytes path
 overwrites after predict).
 
 See Also
@@ -32,6 +33,8 @@ from sktime.forecasting.base import ForecastingHorizon
 from sktime.utils.validation.series import is_in_valid_index_types
 
 from tserve.types import CoercedPredictRequest, CoercedPredictResponse
+
+_INT64_MAX = 2**63 - 1
 
 
 def from_request(
@@ -74,8 +77,9 @@ def from_request(
     -------
     y : pandas.DataFrame
         Target columns from past observations, indexed by ``time``.
-        String timestamps (JSON) become ``DatetimeIndex``; integer and
-        datetime indexes are passed through.
+        String timestamps (JSON) become ``DatetimeIndex``; integer
+        (normalized to signed ``int64`` when unsigned) and datetime
+        indexes are passed through.
     X : pandas.DataFrame or None
         Past exogenous (covariates and broadcast static) indexed like
         ``past``, or ``None``.
@@ -162,9 +166,11 @@ def _indexed(
     """Set the time column as the index, converting JSON strings if needed.
 
     Indexes already valid for sktime (datetime, period, timedelta,
-    range, integer) are unchanged. Floating-point values are rejected.
-    Anything else, typically a string timestamp column from JSON, is
-    converted with ``pandas.to_datetime``.
+    range, signed integer) are unchanged. Unsigned integer indexes are
+    normalized to signed ``int64`` (and rejected above signed 64-bit
+    max). Floating-point values are rejected. Anything else, typically a
+    string timestamp column from JSON, is converted with
+    ``pandas.to_datetime``.
 
     The resulting index is checked so sktime sees a usable time axis:
     no missing timestamps, sorted ascending, and no duplicates.
@@ -187,9 +193,10 @@ def _indexed(
     ------
     ValueError
         If the time column is floating-point, cannot be read as
-        timestamps, or holds missing, unsorted, or duplicate values.
-        sktime reports these as a long list of rejected input formats,
-        so they are caught here instead.
+        timestamps, holds unsigned integers above signed 64-bit max, or
+        holds missing, unsorted, or duplicate values. sktime reports
+        these as a long list of rejected input formats, so they are
+        caught here instead.
     """
     time = request.time
     frame = table.to_pandas().set_index(time)
@@ -240,6 +247,9 @@ def _indexed(
             "row a timestamp, or drop the incomplete rows before sending."
         )
 
+    frame.index = _signed_integer_index(index, name=name, time=time)
+    index = frame.index
+
     if not index.is_monotonic_increasing:
         raise ValueError(
             f"{name} column {time!r} is not sorted in increasing order.\n\n"
@@ -282,6 +292,53 @@ def _unboxed(index: pd.Index) -> pd.Index:
         return index.astype(object).infer_objects()
 
     return index
+
+
+def _signed_integer_index(index: pd.Index, *, name: str, time: str) -> pd.Index:
+    """Normalize an unsigned integer index to signed ``int64``.
+
+    sktime shifts integer cutoffs by negative offsets (for example
+    ``-window_length + 1``), which raises ``OverflowError`` in NumPy 2
+    on unsigned integer dtypes. Casting to ``int64`` keeps the
+    positional axis usable while rejecting unsigned 64-bit values that
+    cannot fit without overflow.
+
+    Parameters
+    ----------
+    index : pandas.Index
+        Time index with missing values already rejected.
+    name : str
+        Frame name (``past`` or ``future``) used in error messages.
+    time : str
+        Time column name used in error messages.
+
+    Returns
+    -------
+    pandas.Index
+        ``int64`` index for unsigned integer inputs, or ``index``
+        unchanged for any other dtype.
+
+    Raises
+    ------
+    ValueError
+        If an unsigned integer index contains values above signed
+        64-bit max (``2**63 - 1``).
+    """
+    if not pd.api.types.is_unsigned_integer_dtype(index.dtype):
+        return index
+
+    if (index > _INT64_MAX).any():
+        raise ValueError(
+            f"{name} column {time!r} has unsigned integer values "
+            f"(dtype: {index.dtype}, max: {int(index.max())}) exceeding "
+            f"the maximum signed 64-bit integer ({_INT64_MAX}).\n\n"
+            "sktime requires signed integer time indexes, so unsigned "
+            f"values above {_INT64_MAX} cannot be represented without "
+            f"overflow. Shift or rescale {time!r} into signed int64 range, "
+            "or send ISO 8601 timestamps instead."
+        )
+
+    return index.astype("int64")
 
 
 def _targets(past: pd.DataFrame, request: CoercedPredictRequest) -> pd.DataFrame:
@@ -366,10 +423,23 @@ def _horizon(past: pd.DataFrame, request: CoercedPredictRequest) -> ForecastingH
     Raises
     ------
     ValueError
-        If a ``DatetimeIndex`` has no regular spacing to infer.
+        If a ``DatetimeIndex`` has no regular spacing to infer, or an
+        integer index plus ``request.fh`` exceeds signed 64-bit max
+        (``2**63 - 1``).
     """
     index = past.index
     freq = None
+
+    if pd.api.types.is_integer_dtype(index.dtype) and len(index) > 0:
+        last = int(index[-1])
+        if last > _INT64_MAX - request.fh:
+            raise ValueError(
+                f"{request.time!r} ends at {last}, so forecasting "
+                f"{request.fh} step(s) ahead reaches {last + request.fh}, "
+                f"exceeding the maximum signed 64-bit integer ({_INT64_MAX}).\n\n"
+                f"Shift or rescale {request.time!r} into signed int64 range, "
+                "reduce fh, or send ISO 8601 timestamps instead."
+            )
 
     if isinstance(index, pd.DatetimeIndex):
         freq = index.freqstr or index.inferred_freq

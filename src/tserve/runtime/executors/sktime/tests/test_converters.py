@@ -1,5 +1,6 @@
 import narwhals as nw
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from tserve.runtime.executors.sktime.converters import from_request, to_response
@@ -175,6 +176,13 @@ def test_from_request_reads_boxed_string_time_index(dtype):
     assert y.index.equals(pd.DatetimeIndex(_STAMPS, name="timestamp"))
 
 
+def _pyarrow_past(values, arrow_type):
+    table = pa.table(
+        {"timestamp": pa.array(values, type=arrow_type), "sales": [1, 2, 3]}
+    )
+    return nw.from_native(table, eager_only=True)
+
+
 def test_from_request_rejects_float_future_time_index():
     with pytest.raises(ValueError, match="floating-point"):
         from_request(
@@ -184,6 +192,243 @@ def test_from_request_rejects_float_future_time_index():
                 future=_df(timestamp=[4.0], promo=[1]),
             )
         )
+
+
+@pytest.mark.parametrize(
+    "arrow_type",
+    [pa.uint8(), pa.uint16(), pa.uint32(), pa.uint64()],
+)
+def test_from_request_normalizes_unsigned_pyarrow_time_index(arrow_type):
+    y, *_ = from_request(_request(past=_pyarrow_past([1, 2, 3], arrow_type)))
+
+    assert y.index.equals(pd.Index([1, 2, 3], dtype="int64", name="timestamp"))
+    assert y.index.dtype == "int64"
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+        "UInt8",
+        "UInt16",
+        "UInt32",
+        "UInt64",
+    ],
+)
+def test_from_request_normalizes_unsigned_pandas_time_index(dtype):
+    y, *_ = from_request(_request(past=_pandas_past([1, 2, 3], dtype)))
+
+    assert y.index.equals(pd.Index([1, 2, 3], dtype="int64", name="timestamp"))
+    assert y.index.dtype == "int64"
+
+
+@pytest.mark.parametrize("dtype", ["object", "category"])
+def test_from_request_reads_boxed_unsigned_integer_time_index(dtype):
+    boxed = list(pd.Series([1, 2, 3], dtype="uint32").to_numpy())
+    y, *_ = from_request(_request(past=_pandas_past(boxed, dtype)))
+
+    assert y.index.equals(pd.Index([1, 2, 3], dtype="int64", name="timestamp"))
+    assert y.index.dtype == "int64"
+
+
+@pytest.mark.parametrize(
+    "past",
+    [
+        pytest.param(
+            _pandas_past([1, 2, pd.NA], "UInt32"),
+            id="pandas_UInt32_na",
+        ),
+        pytest.param(
+            _pandas_past([1, 2, pd.NA], "UInt64"),
+            id="pandas_UInt64_na",
+        ),
+        pytest.param(
+            _pyarrow_past([1, 2, None], pa.uint32()),
+            id="pyarrow_uint32_null",
+        ),
+    ],
+)
+def test_from_request_rejects_missing_nullable_unsigned_time_index(past):
+    with pytest.raises(ValueError, match="missing timestamp"):
+        from_request(_request(past=past))
+
+
+@pytest.mark.parametrize(
+    "past",
+    [
+        pytest.param(
+            _df(timestamp=[1, 2, 3], sales=[10, 20, 30], promo=[0, 1, 0]),
+            id="past_int64",
+        ),
+        pytest.param(
+            nw.from_native(
+                pa.table(
+                    {
+                        "timestamp": pa.array([1, 2, 3], type=pa.uint32()),
+                        "sales": [10, 20, 30],
+                        "promo": [0, 1, 0],
+                    }
+                ),
+                eager_only=True,
+            ),
+            id="past_uint32",
+        ),
+    ],
+)
+def test_from_request_normalizes_unsigned_future_time_index(past):
+    future = nw.from_native(
+        pa.table({"timestamp": pa.array([4], type=pa.uint32()), "promo": [1]}),
+        eager_only=True,
+    )
+
+    _, X, X_future, _, _ = from_request(
+        _request(fh=1, past=past, future=future, target=["sales"])
+    )
+
+    assert X is not None
+    assert X_future is not None
+    assert X.index.equals(pd.Index([1, 2, 3], dtype="int64", name="timestamp"))
+    assert X.index.dtype == "int64"
+    assert X_future.index.equals(pd.Index([4], dtype="int64", name="timestamp"))
+    assert X_future.index.dtype == "int64"
+
+
+@pytest.mark.parametrize(
+    ("past", "fh", "expected_horizon"),
+    [
+        pytest.param(
+            _pyarrow_past([2**63 - 4, 2**63 - 3, 2**63 - 2], pa.uint64()),
+            1,
+            [2**63 - 1],
+            id="pyarrow_uint64_fh1_reaches_int64_max",
+        ),
+        pytest.param(
+            _pandas_past([2**63 - 4, 2**63 - 3, 2**63 - 2], "UInt64"),
+            1,
+            [2**63 - 1],
+            id="pandas_UInt64_fh1_reaches_int64_max",
+        ),
+    ],
+)
+def test_from_request_accepts_uint64_whose_horizon_fits_int64(
+    past, fh, expected_horizon
+):
+    future = nw.from_native(
+        pa.table({"timestamp": pa.array(expected_horizon, type=pa.uint64())}),
+        eager_only=True,
+    )
+    y, _, X_future, horizon, _ = from_request(
+        _request(fh=fh, past=past, future=future, static=_df(store=["urban"]))
+    )
+
+    assert y.index.equals(
+        pd.Index([2**63 - 4, 2**63 - 3, 2**63 - 2], dtype="int64", name="timestamp")
+    )
+    assert y.index.dtype == "int64"
+    assert X_future is not None
+    assert X_future.index.equals(
+        pd.Index(expected_horizon, dtype="int64", name="timestamp")
+    )
+    assert horizon.to_absolute(y.index[-1:]).to_pandas().tolist() == expected_horizon
+
+
+@pytest.mark.parametrize(
+    ("past", "fh"),
+    [
+        pytest.param(
+            _pyarrow_past([2**63 - 3, 2**63 - 2, 2**63 - 1], pa.uint64()),
+            1,
+            id="pyarrow_uint64_max_fh1",
+        ),
+        pytest.param(
+            _pyarrow_past([2**63 - 3, 2**63 - 2, 2**63 - 1], pa.uint64()),
+            2,
+            id="pyarrow_uint64_max_fh2",
+        ),
+        pytest.param(
+            _pyarrow_past([2**63 - 4, 2**63 - 3, 2**63 - 2], pa.uint64()),
+            2,
+            id="pyarrow_uint64_max_minus_1_fh2",
+        ),
+        pytest.param(
+            _pandas_past([2**63 - 3, 2**63 - 2, 2**63 - 1], "UInt64"),
+            1,
+            id="pandas_UInt64_max_fh1",
+        ),
+        pytest.param(
+            _pandas_past([2**63 - 3, 2**63 - 2, 2**63 - 1], "int64"),
+            1,
+            id="pandas_int64_max_fh1",
+        ),
+    ],
+)
+def test_from_request_rejects_integer_horizon_overflow(past, fh):
+    with pytest.raises(ValueError, match="signed 64-bit integer"):
+        from_request(_request(fh=fh, past=past))
+
+
+@pytest.mark.parametrize(
+    "past",
+    [
+        pytest.param(
+            _pyarrow_past([2**63, 2**63 + 1, 2**63 + 2], pa.uint64()),
+            id="pyarrow_uint64",
+        ),
+        pytest.param(
+            _pyarrow_past([1, 2, 2**63], pa.uint64()),
+            id="pyarrow_uint64_mixed_range",
+        ),
+        pytest.param(
+            _pandas_past([2**63 - 2, 2**63 - 1, 2**63], "uint64"),
+            id="pandas_uint64_boundary",
+        ),
+        pytest.param(
+            _pandas_past([2**63, 2**63 + 1, 2**63 + 2], "UInt64"),
+            id="pandas_UInt64",
+        ),
+        pytest.param(
+            _pandas_past([2**64 - 3, 2**64 - 2, 2**64 - 1], "uint64"),
+            id="pandas_uint64_max",
+        ),
+        pytest.param(
+            _pandas_past(
+                list(
+                    pd.Series([2**63, 2**63 + 1, 2**63 + 2], dtype="uint64").to_numpy()
+                ),
+                "object",
+            ),
+            id="boxed_object_uint64",
+        ),
+    ],
+)
+def test_from_request_rejects_uint64_above_int64_max(past):
+    with pytest.raises(ValueError, match="signed 64-bit integer"):
+        from_request(_request(past=past))
+
+
+def test_from_request_rejects_uint64_future_above_int64_max():
+    past = nw.from_native(
+        pa.table(
+            {
+                "timestamp": pa.array(
+                    [2**63 - 4, 2**63 - 3, 2**63 - 2], type=pa.uint64()
+                ),
+                "sales": [10, 20, 30],
+                "promo": [0, 1, 0],
+            }
+        ),
+        eager_only=True,
+    )
+    future = nw.from_native(
+        pa.table({"timestamp": pa.array([2**63], type=pa.uint64()), "promo": [1]}),
+        eager_only=True,
+    )
+
+    with pytest.raises(ValueError, match="signed 64-bit integer"):
+        from_request(_request(fh=1, past=past, future=future, target=["sales"]))
 
 
 @pytest.mark.parametrize(
