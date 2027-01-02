@@ -100,6 +100,27 @@ def test_predict():
     assert response.model == "naive"
 
 
+def test_predict_across_daylight_saving():
+    executor = SktimeExecutor()
+    executor.load(ModelInfo(id="naive", executor="sktime", source="registry"), "naive")
+
+    past = _df(
+        timestamp=[
+            "2024-03-31T00:00:00+01:00",
+            "2024-03-31T01:00:00+01:00",
+            "2024-03-31T03:00:00+02:00",
+        ],
+        sales=[120, 135, 128],
+    )
+    response = executor.predict(_request(past=past, fh=2))
+    stamps = response.predictions["timestamp"].to_list()
+
+    assert [stamp.isoformat() for stamp in stamps] == [
+        "2024-03-31T02:00:00+00:00",
+        "2024-03-31T03:00:00+00:00",
+    ]
+
+
 class _SlowNaive(NaiveForecaster):
     """``NaiveForecaster`` whose fit takes as long as a foundation model's."""
 

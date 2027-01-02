@@ -126,7 +126,7 @@ These native frames are Python inputs. JSON `POST /predict` uses one of the two 
 
 `time` names the time column. Omitted, it is the first column of `past`. When you send `future`, that column has to be there too.
 
-Integer and datetime values are kept. Strings, including JSON dates, are parsed as datetimes. Floating-point values are rejected.
+Integer and datetime values are kept. Strings, including JSON dates, are parsed as datetimes. Strings with one UTC offset keep it. If the offsets differ within a column, as in local time across a daylight saving change, the column is converted to UTC, and the predictions of such a `past` come back in UTC. Floating-point values are rejected.
 
 ### Targets
 

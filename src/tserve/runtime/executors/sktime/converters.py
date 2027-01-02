@@ -12,9 +12,9 @@ Notes
 -----
 Time is the original ``time`` column, set as the pandas index. Indexes
 already valid for sktime are left unchanged. JSON string timestamps are
-converted with ``pandas.to_datetime``. ``to_response`` sets
-``request_id=""``; server routes assign the real id (bytes path
-overwrites after predict).
+converted with ``pandas.to_datetime``, to UTC if their offsets differ.
+``to_response`` sets ``request_id=""``; server routes assign the real id
+(bytes path overwrites after predict).
 
 See Also
 --------
@@ -24,6 +24,7 @@ tserve.types.converters
     Wire converters, not this module.
 """
 
+from contextlib import suppress
 from typing import Any
 
 import narwhals as nw
@@ -164,7 +165,7 @@ def _indexed(
     Indexes already valid for sktime (datetime, period, timedelta,
     range, integer) are unchanged. Floating-point values are rejected.
     Anything else, typically a string timestamp column from JSON, is
-    converted with ``pandas.to_datetime``.
+    converted by ``_timestamps``.
 
     The resulting index is checked so sktime sees a usable time axis:
     no missing timestamps, sorted ascending, and no duplicates.
@@ -219,7 +220,7 @@ def _indexed(
             )
 
         try:
-            frame.index = pd.to_datetime(frame.index)
+            frame.index = _timestamps(frame.index)
 
         except (ValueError, TypeError) as error:
             raise ValueError(
@@ -282,6 +283,44 @@ def _unboxed(index: pd.Index) -> pd.Index:
         return index.astype(object).infer_objects()
 
     return index
+
+
+def _timestamps(index: pd.Index) -> pd.DatetimeIndex:
+    """Parse timestamps, using UTC if their UTC offsets differ.
+
+    Local time changes its offset at daylight saving, e.g. from
+    ``+01:00`` to ``+02:00``, and a ``DatetimeIndex`` holds only one
+    time zone. A single offset is kept, and timestamps without an offset
+    stay without one.
+
+    Parameters
+    ----------
+    index : pandas.Index
+        Time index that is not yet a datetime index.
+
+    Returns
+    -------
+    pandas.DatetimeIndex
+        Parsed timestamps, in the order they were sent.
+
+    Raises
+    ------
+    ValueError
+        If a value cannot be parsed, or only some have a UTC offset.
+    """
+    # pandas 3 raises on mixed offsets, pandas 2 returns an object index.
+    with suppress(ValueError):
+        stamps = pd.to_datetime(index)
+        if isinstance(stamps, pd.DatetimeIndex):
+            return stamps
+
+    stamps = pd.to_datetime(index, utc=True)
+
+    # utc=True reads a datetime without an offset as UTC, which is a guess.
+    if any(pd.Timestamp(value).tzinfo is None for value in index[stamps.notna()]):
+        raise ValueError("Some timestamps have a UTC offset and others do not.")
+
+    return stamps
 
 
 def _targets(past: pd.DataFrame, request: CoercedPredictRequest) -> pd.DataFrame:
