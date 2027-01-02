@@ -175,6 +175,123 @@ def test_from_request_reads_boxed_string_time_index(dtype):
     assert y.index.equals(pd.DatetimeIndex(_STAMPS, name="timestamp"))
 
 
+# Hourly local time in Berlin, where the UTC offset changes at daylight saving.
+_SPRING = [
+    "2024-03-31T00:00:00+01:00",
+    "2024-03-31T01:00:00+01:00",
+    "2024-03-31T03:00:00+02:00",
+    "2024-03-31T04:00:00+02:00",
+]
+_AUTUMN = [
+    "2024-10-27T01:00:00+02:00",
+    "2024-10-27T02:00:00+02:00",
+    "2024-10-27T02:00:00+01:00",
+    "2024-10-27T03:00:00+01:00",
+]
+
+
+@pytest.mark.parametrize(
+    ("stamps", "start"),
+    [(_SPRING, "2024-03-30T23:00"), (_AUTUMN, "2024-10-26T23:00")],
+    ids=["spring", "autumn"],
+)
+def test_from_request_reads_changing_utc_offsets_as_utc(stamps, start):
+    y, _, _, fh, _ = from_request(
+        _request(past=_df(timestamp=stamps, sales=[1, 2, 3, 4]))
+    )
+
+    assert y.index.equals(pd.date_range(start, periods=4, freq="h", tz="UTC"))
+    assert str(y.index.tz) == "UTC"
+    assert fh.freq == "h"
+
+
+def test_from_request_reads_datetimes_with_changing_utc_offsets():
+    past = _pandas_past([pd.Timestamp(stamp) for stamp in _SPRING[:3]], "object")
+    y, *_ = from_request(_request(past=past))
+
+    assert y.index.equals(
+        pd.date_range("2024-03-30T23:00", periods=3, freq="h", tz="UTC")
+    )
+
+
+_BEFORE_SPRING = [
+    "2024-03-30T22:00:00+01:00",
+    "2024-03-30T23:00:00+01:00",
+    "2024-03-31T00:00:00+01:00",
+]
+
+
+@pytest.mark.parametrize(
+    ("past", "future", "zone"),
+    [
+        pytest.param(_SPRING[:3], _SPRING[3:], "UTC", id="past_changes"),
+        pytest.param(_BEFORE_SPRING, _SPRING[1:], "UTC+01:00", id="future_changes"),
+        pytest.param(
+            [*_BEFORE_SPRING, _SPRING[1]], _SPRING[2:], "UTC+01:00", id="between_them"
+        ),
+    ],
+)
+def test_from_request_matches_future_across_utc_offsets(past, future, zone):
+    """Rows are matched by instant; the horizon stays in the zone of ``past``."""
+    promo = list(range(len(future)))
+    _, _, X_future, _, _ = from_request(
+        _request(
+            fh=len(future),
+            past=_df(timestamp=past, sales=[1] * len(past), promo=[0] * len(past)),
+            future=_df(timestamp=future, promo=promo),
+        )
+    )
+
+    assert X_future is not None
+    assert X_future["promo"].tolist() == promo
+    assert list(X_future.index) == [pd.Timestamp(stamp) for stamp in future]
+    assert str(X_future.index.tz) == zone
+
+
+def test_from_request_keeps_a_single_utc_offset():
+    y, *_ = from_request(_request(past=_df(timestamp=_BEFORE_SPRING, sales=[1, 2, 3])))
+
+    assert str(y.index.tz) == "UTC+01:00"
+
+
+@pytest.mark.parametrize(
+    ("past", "match"),
+    [
+        pytest.param(
+            _df(timestamp=[*_SPRING[:3], "2024-03-31T04:00:00"], sales=[1, 2, 3, 4]),
+            "could not be read as timestamps",
+            id="string_without_offset",
+        ),
+        pytest.param(
+            _pandas_past(
+                [*map(pd.Timestamp, _SPRING[1:3]), pd.Timestamp("2024-03-31T04:00")],
+                "object",
+            ),
+            "could not be read as timestamps",
+            id="datetime_without_offset",
+        ),
+        pytest.param(
+            _df(timestamp=[*_SPRING[:3], "nope"], sales=[1, 2, 3, 4]),
+            "could not be read as timestamps",
+            id="unreadable",
+        ),
+        pytest.param(
+            _df(timestamp=[*_SPRING[:3], ""], sales=[1, 2, 3, 4]),
+            "missing timestamp",
+            id="empty",
+        ),
+        pytest.param(
+            _df(timestamp=[*_SPRING[:3], "2024-03-31T01:00:00Z"], sales=[1, 2, 3, 4]),
+            "duplicate timestamp",
+            id="same_instant_twice",
+        ),
+    ],
+)
+def test_from_request_rejects_bad_rows_among_changing_utc_offsets(past, match):
+    with pytest.raises(ValueError, match=match):
+        from_request(_request(past=past))
+
+
 def test_from_request_rejects_float_future_time_index():
     with pytest.raises(ValueError, match="floating-point"):
         from_request(
